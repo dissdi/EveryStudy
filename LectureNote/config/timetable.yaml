@@ -1,0 +1,38 @@
+# 한국 표준시(KST), Python weekday: Monday=0 ... Sunday=6
+# 변경이 필요하면 실제 수업 시간에 맞게 수정하세요.
+timezone: Asia/Seoul
+recordings_dir: '~/Documents/소리 녹음'
+materials_dir: '~/Desktop/3-2'
+output_dir: './outputs'
+scan_interval_seconds: 45
+stable_seconds: 90
+start_time_tolerance_minutes: 18
+minimum_overlap_minutes: 15
+max_file_age_days_on_startup: 2
+allowed_extensions: ['.m4a', '.mp3', '.wav', '.mp4', '.aac']
+harness:
+  require_embedded_recording_time: true
+  min_mapped_speech_ratio: 0.5
+  retry_attempts: 3
+  retry_delay_seconds: 1
+  semantic_pdf_fallback: true
+  transcription_revision: ''
+  skip_unusable_audio: true
+subjects:
+  - id: rl
+    name: 강화학습
+    folder_hints: ['RL', 'Reinforcement', '강화학습']
+    classes:
+      - {weekday: 0, start: '17:00', end: '18:00'}
+      - {weekday: 3, start: '14:00', end: '16:00'}
+  - id: ds
+    name: 데이터과학
+    folder_hints: ['DataScience', '데이터과학', '데싸', 'DS']
+    classes:
+      - {weekday: 1, start: '10:00', end: '11:00'}
+      - {weekday: 2, start: '10:00', end: '12:00'}
+  - id: psy
+    name: 심리학개론
+    folder_hints: ['Psychology', '심리학', '심리학개론']
+    classes:
+      - {weekday: 4, start: '09:00', end: '12:00'}

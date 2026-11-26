@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LectureNote | 자동 강의 필기</title>
+  <link rel="stylesheet" href="/assets/style.css?v=preview">
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <span class="logo" aria-hidden="true">✦</span>
+        <div><h1>LectureNote</h1><small>교수님 음성 중심 자동 강의 필기</small></div>
+      </div>
+      <button id="rescan" class="primary" type="button">녹음 다시 검색</button>
+    </header>
+    <div class="overview">
+      <section class="metric"><span>등록된 과목</span><strong>3</strong><small>강화학습 · 데이터과학 · 심리학개론</small></section>
+      <section class="metric"><span>GPT 사용</span><strong id="cost">—</strong><small id="budget">—</small></section>
+      <section class="metric"><span>녹음 처리 현황</span><strong id="counts">—</strong><small>분류 후 자동 전사 및 필기</small></section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>연결 상태</h2><span id="connection" class="tag">확인 중</span></div>
+      <div class="paths" id="paths"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>강의 목록</h2><span class="muted">녹음 시작 최신순</span></div>
+      <p id="action-status" class="action-status" role="status"></p>
+      <div id="records" class="records">목록 불러오는 중...</div>
+    </section>
+    <footer>로컬 전용 · 127.0.0.1:8765 · ChatGPT 계정 연결 / PC 음성 전사</footer>
+  </div>
+  <dialog id="preview" class="preview" aria-labelledby="preview-title">
+    <div class="preview-header">
+      <h2 id="preview-title">미리보기</h2>
+      <div class="preview-actions">
+        <a id="preview-download" class="preview-download" href="#">다운로드</a>
+        <button id="preview-close" type="button" autofocus>닫기</button>
+      </div>
+    </div>
+    <iframe id="preview-frame" title="파일 미리보기"></iframe>
+  </dialog>
+  <script src="/assets/app.js?v=cumulative-account-20261123"></script>
+</body>
+</html>

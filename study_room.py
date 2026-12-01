@@ -295,6 +295,30 @@ def nonempty(value):
     return value.strip()
 
 
+def worksheet_preferences(text):
+    return {
+        'broad': bool(re.search(r'다양|골고루|고르게|두루|전반', text)),
+        'diagnostic': bool(re.search(r'진단|약점|취약|뭘\s*모르|무엇을\s*모르|이해도', text)),
+        'new_problems': bool(re.search(r'겹치지|안\s*겹|중복|새로운\s*문제', text)),
+    }
+
+
+HANDOUT_INSTRUCTIONS = """
+당신은 수업 자료로 인쇄용 시험 대비 학습지를 만드는 교사다. 학생이 자료를 처음부터 다시 읽지 않고도
+핵심 흐름을 이해하고 스스로 확인할 수 있도록 한국어로 작성한다. 범위 전체를 관통하는 학습 목표를
+먼저 제시하고, documents의 각 PDF에 대해 정확히 한 단원을 작성한다. 각 단원에는 핵심 질문,
+서로 연결되는 개념과 그 이유, 혼동하기 쉬운 핵심 용어와 뜻, 개념 확인 문제와 풀이가 있어야 한다.
+수식·그림·사례가 핵심이면 기호, 조건, 계산 순서 또는 해석을 구체적으로 설명한다.
+용어 정의를 복사하는 문제에 치우치지 말고 비교, 적용, 오류 찾기를 섞는다.
+문제 본문에서는 답을 숨기고 해설에는 풀이 근거를 적는다. AI가 만든 예시는 보충 예시로 표시한다.
+교수의 시험 출제 여부를 추정하지 않는다. 각 단원의 citations에는 해당 PDF의 실제 근거 쪽수를 넣는다.
+JSON 형식: {"goal":"전체 학습 목표","units":[{"document_id":"실제 id","title":"단원명",
+"key_question":"핵심 질문","concepts":["개념과 이유를 설명하는 짧은 문단"],
+"terms":[{"term":"용어","meaning":"뜻과 구별점"}],"checks":[{"prompt":"문제","solution":"정답과 풀이"}],
+"citations":[{"document_id":"실제 id","page":1}]}]}. 자료 분량에 맞춰 개념과 문제 수를 조절한다.
+"""
+
+
 def ask_tutor(doc, state, turn, action, question, pages, source_scope=None):
     import pymupdf
     codex = require_codex()
@@ -324,7 +348,8 @@ def ask_tutor(doc, state, turn, action, question, pages, source_scope=None):
         excerpt = page['text'][:min(8000, budget)]
         selected.append({'document_id': page['document_id'], 'page': page['page'], 'text': excerpt})
         budget -= len(excerpt) + 50
-    if action == 'overview':
+    preferences = worksheet_preferences(turn.text) if action == 'question' else {}
+    if action in {'overview', 'handout'} or preferences.get('broad'):
         # Reserve space for the end of each document as well as its opening slides.
         total_pages = sum(len(rows) for rows in corpus.values())
         excerpt_size = max(64, min(5000, 90000 // max(1, total_pages)))
@@ -389,6 +414,17 @@ def ask_tutor(doc, state, turn, action, question, pages, source_scope=None):
         )
         if turn.question_type == 'mixed':
             instructions += ' 혼합형이면 문항마다 실제 question_type을 지정하고 두 종류 이상 섞는다(1문항 제외).'
+        instructions += ' student_message는 이번 출제 요청 원문이다. 범위와 사용자 요청을 먼저 반영한다.'
+        if preferences['broad']:
+            instructions += (' 출제 전에 제공된 범위 전체의 서로 다른 개념과 학습목표를 배분한다.'
+                             ' 범위에 개념이 충분하면 문항마다 다른 개념을 평가하고, 좁으면 같은 개념의 다른 적용을 평가한다.')
+        if preferences['diagnostic']:
+            instructions += (' 이번 세트의 목적은 취약 개념 진단이다. 아직 풀지 않은 영역도 포함한다.'
+                             ' concept에는 채점 후 통계에서 쓸 구체적인 개념명을 쓰고, 해설에 틀렸다면 점검할 사고 단계를 담는다.')
+        if preferences['new_problems']:
+            instructions += ' 최근 문항과 같은 상황·계산·추론을 이름이나 숫자만 바꿔 재사용하지 않는다.'
+    elif action == 'handout':
+        instructions += HANDOUT_INSTRUCTIONS
     elif action == 'overview':
         instructions += (' 전체 범위의 학습 지도를 만든다. JSON {summary:핵심 질문과 전체 흐름을 설명하는 문단, '
                          'concepts:[{title:개념명, brief:핵심 한 문장, detail:이유와 다른 개념과의 관계 및 예시, '
@@ -423,6 +459,8 @@ def ask_tutor(doc, state, turn, action, question, pages, source_scope=None):
             'annotated_pages': annotated_pages,
             'verified_evidence': evidence, 'history': history,
             'student_message': turn.text, 'active_question': question,
+            'worksheet_request': {'count': turn.question_count, **preferences,
+                                  'revision': state.get('worksheet_revision')} if action == 'question' else None,
             'recent_mistakes': mistakes[-5:],
             'recent_questions': [
                 {key: q.get(key) for key in ('question', 'concept', 'pages', 'question_type', 'verdict')}
@@ -608,20 +646,27 @@ def perform_turn(doc, state, turn, *, final_submission=False):
         prompt_question = question if turn.mode != 'exam' or (question and exam.contained(question, doc['id'], allowed)) else None
         result = ask_tutor(doc, state, turn, action, prompt_question, pages, source_scope)
         if action == 'question':
-            previous_stems = {' '.join(q['question'].casefold().split()) for q in state['questions']}
-            def repeats(batch):
+            preferences = worksheet_preferences(turn.text)
+            def stem(value):
+                value = re.sub(r'\[PDF\s*\d+쪽\]', '', str(value), flags=re.I)
+                if preferences['new_problems']:
+                    value = re.sub(r'\d+(?:\.\d+)?', '#', value)
+                return ' '.join(value.casefold().split()).strip(' .?!')
+            previous_stems = {stem(q['question']) for q in state['questions']}
+            def retry_reason(batch):
                 items = batch.get('questions')
-                if not isinstance(items, list):
-                    return False
-                stems = [' '.join(str(item.get('question', '')).casefold().split())
-                         for item in items if isinstance(item, dict)]
-                return bool(previous_stems.intersection(stems)) or len(stems) != len(set(stems))
-            if repeats(result):
-                rejected = result['questions']
-                retry_state = dict(state, questions=state['questions'] + [item for item in rejected if isinstance(item, dict)])
+                if not isinstance(items, list) or len(items) != turn.question_count:
+                    return f'요청한 {turn.question_count}문항을 모두 작성해 주세요.'
+                stems = [stem(item.get('question','')) for item in items if isinstance(item, dict)]
+                if previous_stems.intersection(stems) or len(stems) != len(set(stems)):
+                    return '중복 문항이 있습니다. 다른 학습목표와 사례로 교체해 주세요.'
+                return ''
+            reason = retry_reason(result)
+            if reason:
+                retry_state = dict(state, worksheet_revision=reason)
                 result = ask_tutor(doc, retry_state, turn, action, prompt_question, pages, source_scope)
-                if repeats(result):
-                    raise ValueError('기존 문제와 같은 문항이 다시 생성됐습니다. 문제지를 저장하지 않았습니다.')
+                if retry_reason(result):
+                    raise ValueError(retry_reason(result) + ' 문제지를 저장하지 않았습니다.')
         if turn.mode == 'exam' and action != 'question' and not isinstance(result.get('citations'), list):
             raise ValueError('A non-question response needs valid PDF citations.')
         counts = {key: len(value) for key, value in corpus.items()}
@@ -702,6 +747,7 @@ def perform_turn(doc, state, turn, *, final_submission=False):
         {'role': 'user', 'text': turn.text, 'created': stamp(), 'page': turn.page},
         {'role': 'assistant', 'text': answer, 'pages': refs, 'kind': action,
          'question_id': question_id, 'question_ids': batch_question_ids or None,
+         'worksheet_request': turn.text if batch_question_ids else None,
          'created': stamp(), 'citations': enriched, 'study_mode': turn.mode}
     ])
     return public_state(state)
@@ -710,7 +756,7 @@ def perform_turn(doc, state, turn, *, final_submission=False):
 def install(app):
     @app.get('/api/room/workbook-version')
     def workbook_version():
-        return {'version': 3}
+        return {'version': 4}
 
     @app.get('/api/room/learning-stats')
     def learning_stats():
@@ -866,6 +912,51 @@ def install(app):
                     write_state(conn, target_id, view_state)
                 write_state(conn, doc_id, state)
         return {'page_count': len(pages), 'page': value.page, 'variant': value.variant}
+
+    @app.post('/api/room/courses/{course_id}/handout')
+    def course_handout(course_id: str):
+        config = course_exam(course_id)
+        if not config['valid']:
+            raise HTTPException(409, '학습지를 만들 시험 범위를 먼저 설정해 주세요.')
+        ids = config['document_ids']
+        available = inventory()[1]
+        docs = {key: available[key] for key in ids if key in available}
+        if len(docs) != len(ids):
+            raise HTTPException(409, '자료 목록이 바뀌었습니다. 범위를 다시 확인해 주세요.')
+        first = docs[ids[0]]
+        files = [file_for(d, 'preferred') for d in docs.values()]
+        signature = sha256(repr((course_id, config['start_week'], config['end_week'], ids,
+                                 [(str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files],
+                                 HANDOUT_INSTRUCTIONS)).encode()).hexdigest()
+        with doc_lock('handout:'+signature), database() as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS handouts(signature TEXT PRIMARY KEY, result TEXT NOT NULL)')
+            saved = conn.execute('SELECT result FROM handouts WHERE signature=?', (signature,)).fetchone()
+            if saved:
+                return json.loads(saved[0])
+            corpus = {key: pages_for(d) for key,d in docs.items()}
+            value = Turn(text='시험 범위 전체의 개념 학습지를 작성해 주세요.', request_id=uuid4().hex, mode='exam')
+            try:
+                raw = ask_tutor(first, {'questions': [], 'history': []}, value, 'handout', None,
+                                corpus[first['id']], (first,docs,corpus,config))
+                units = {}
+                for u in raw['units']:
+                    key = u['document_id']
+                    if key not in docs or key in units:
+                        raise ValueError('단원의 자료가 범위와 일치하지 않습니다.')
+                    unit = {k: nonempty(u[k]) for k in ('title','key_question')}
+                    for name, fields in [('concepts',()), ('terms',('term','meaning')), ('checks',('prompt','solution'))]:
+                        if not isinstance(u[name], list) or not u[name]:
+                            raise ValueError('단원에 필요한 내용이 누락되었습니다.')
+                        unit[name] = [{k: nonempty(item[k]) for k in fields} if fields else nonempty(item) for item in u[name]]
+                    unit['citations'] = exam.citations(u, {key:len(corpus[key])}, key)
+                    if not unit['citations']:
+                        raise ValueError('근거 페이지가 누락되었습니다.')
+                    units[key] = dict(unit, week=docs[key]['week'], pdf=docs[key]['title'])
+                result = {'goal':nonempty(raw['goal']), 'units':[units[key] for key in ids]}
+            except (ValueError, TypeError, KeyError, RuntimeError) as error:
+                raise HTTPException(502, '학습지를 완성하지 못했습니다. '+str(error)[-300:]) from error
+            conn.execute('INSERT INTO handouts VALUES (?,?)',(signature,json.dumps(result,ensure_ascii=False)))
+            return result
 
     @app.post('/api/room/documents/{doc_id}/overview')
     def overview(doc_id: str, value: Turn):

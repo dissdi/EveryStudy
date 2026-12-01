@@ -124,7 +124,7 @@ function configureSheet(settings){
  instruction.oninput=()=>store.set('sheet-instruction:'+selected,instruction.value);
  body.append(settings,field('추가 출제 요청',instruction),btn('문제지 생성',()=>{
    dialog.close();
-   send([instruction.value.trim(),scope.selectedOptions[0].textContent+'에서 '+sheetCount+'문제 내줘.'].filter(Boolean).join('\n'),'question',scope.value);
+   send(instruction.value.trim() || scope.selectedOptions[0].textContent+'에서 '+sheetCount+'문제 내줘.','question',scope.value);
  },'primary'));
 }
 
@@ -175,6 +175,11 @@ function openSheet(turn){
    qs.forEach((_,i)=>{const q=question(i),b=btn((i+1)+(q.status==='answered'?' ✓':ready(q)?' •':''),()=>{index=i;all=false;store.set(key+':page',String(i));draw();},!all&&index===i?'active':'');nav.append(b);});
    nav.append(btn(all?'한 문항 보기':'전체 보기',()=>{all=!all;draw();}));
    body.replaceChildren(nav,status);
+   if(turn.worksheet_request){
+     const request=el('details');
+     request.append(el('summary','출제 요청 · '+qs.length+'문항'),el('p',turn.worksheet_request));
+     body.insertBefore(request,nav);
+   }
    for(const i of all?qs.keys():[index]){
      const q=question(i), card=el('section','','sheet-card');
      card.append(el('small',(i+1)+' / '+qs.length+' · '+questionTypeLabel(q.question_type)),el('h3',q.question));
@@ -214,6 +219,7 @@ function openSheet(turn){
 
 function conceptMap(weakOnly=false,initialMode=studyMode()){
  const {dialog,body}=studyDialog('한눈에 정리');
+ dialog.classList.add('overview-window');
  let mode=initialMode,filter=weakOnly,version=0;
  const config=examConfig(),doc=shown.document;
  function renderMap(){
@@ -229,8 +235,14 @@ function conceptMap(weakOnly=false,initialMode=studyMode()){
      }catch(e){message.textContent=e.message;make.disabled=false;}
    }
    const make=btn(data?'정리 갱신':'개념 정리 만들기',generate),message=el('p');
-   body.replaceChildren(scope,make,message);if(!data)return;
-   body.append(el('p',data.summary),btn(filter?'전체 개념 보기':'헷갈림·잘 모름만',()=>{filter=!filter;renderMap();}));
+   const toolbar=el('div','','map-toolbar');
+   toolbar.append(scope,make);message.setAttribute('role','status');
+   body.replaceChildren(toolbar,message);if(!data)return;
+   const clean=text=>String(text).replace(/\s*\[[^\[\]\n]*(?:\.pdf|PDF)[^\[\]\n]*\d+\s*쪽[^\[\]\n]*\]/gi,'').trim();
+   const flow=el('details','','map-flow');
+   flow.append(el('summary','전체 흐름'));
+   for(const line of clean(data.summary).split(/\n+|(?<=다\.)\s+(?=\d+주차)/).filter(Boolean))flow.append(el('p',line));
+   body.append(flow);
    async function learn(prompt,action){
      dialog.close();
      if(mode!==studyMode())await changeMode(mode);
@@ -238,30 +250,68 @@ function conceptMap(weakOnly=false,initialMode=studyMode()){
      if(range&&!insideExam(shown.document.id))await openSource({document_id:config.document_ids[0],page:1});
      switchMobile('chat');await send(prompt,action);
    }
+   const groups=new Map();
+   const weekOf=c=>{
+     const d=docById(c.citations[0]?.document_id),week=d?.week||'기타';
+     const prefix=c.title.match(/^\s*(\d+)주차/);
+     return prefix?prefix[1]+'주차':week.replace(/^week0*(\d+)$/i,'$1주차');
+   };
+   const titleOf=c=>clean(c.title).replace(/^\s*\d+주차\s*[·:–-]\s*/,'');
    for(const c of data.concepts){
      if(filter&&!['헷갈림','잘 모름'].includes(ratings[c.title]))continue;
-     const section=el('details','','concept'),summary=el('summary',c.title+' · '+c.brief);
-     const mark=el('input');mark.type='checkbox';mark.checked=picked.has(c.title);mark.onchange=()=>{if(mark.checked)picked.add(c.title);else picked.delete(c.title);store.set(key+':picked',JSON.stringify([...picked]));};
-     const origin=c.citations.map(r=>(docById(r.document_id)?.title||'PDF')+' '+r.page+'쪽').join(', ');
-     section.open=jsonStore(key+':open:'+c.title,false);
-     section.ontoggle=()=>store.set(key+':open:'+c.title,JSON.stringify(section.open));
-     const attempts=current.state.questions.filter(q=>q.status==='answered'&&q.concept?.includes(c.title)&&q.citations?.some(r=>c.citations.some(k=>r.document_id===k.document_id&&r.page===k.page)));
-     section.append(summary,el('small',attempts.length?'풀이 기록 · '+attempts.filter(q=>q.verdict==='correct').length+'/'+attempts.length+' 정답':'풀이 기록 없음'),el('p',c.detail),refs([],c.citations),field('집중 학습에 선택',mark),
-       select(['미표시','이해함','헷갈림','잘 모름'].map(v=>[v,v]),ratings[c.title]||'미표시',v=>{ratings[c.title]=v;store.set(key+':ratings',JSON.stringify(ratings));store.set('room-last-weak',JSON.stringify({owner:doc.id,mode,count:Object.values(ratings).filter(v=>['헷갈림','잘 모름'].includes(v)).length}));},'자기평가'),
-       btn('더 쉽게 설명',()=>learn(origin+'의 '+c.title+'을 예를 들어 설명해줘.','chat')),
-       btn('가리고 설명하기',()=>{section.replaceChildren(summary);const answer=el('textarea');answer.placeholder=c.title+'을 내 말로 설명해 보세요.';section.append(answer,btn('설명 피드백 받기',()=>{if(answer.value.trim())learn(origin+'의 '+c.title+'에 대한 내 설명에서 맞은 부분과 빠진 내용을 알려줘. 내 설명: '+answer.value,'chat');}));section.open=true;}));
-     section.querySelectorAll('.page-link').forEach(a=>a.addEventListener('click',()=>dialog.close()));body.append(section);
+     const week=weekOf(c);if(!groups.has(week))groups.set(week,[]);
+     groups.get(week).push(c);
    }
-   dialog.onscroll=()=>store.set(key+':scroll',String(dialog.scrollTop));
-   requestAnimationFrame(()=>{if(dialog.open)dialog.scrollTop=Number(store.get(key+':scroll','0'));});
-   body.append(btn('선택한 개념으로 공부하기',()=>{if(picked.size)learn([...picked].join(', ')+'의 관계와 원리를 기초부터 설명해줘.','chat');else message.textContent='집중 학습할 개념을 선택해 주세요.';}),btn('선택한 개념으로 문제지 만들기',()=>{if(picked.size)learn([...picked].join(', ')+' 개념에서 '+sheetCount+'문제 내줘.','question');else message.textContent='출제할 개념을 선택해 주세요.';}));
+   const layout=el('div','','map-layout'),nav=el('nav','','map-index'),reader=el('article','','map-reader');
+   const toggle=btn(filter?'전체 개념 보기':'약한 개념만 보기',()=>{filter=!filter;renderMap();});
+   toggle.setAttribute('aria-pressed',String(filter));nav.append(toggle);
+   layout.append(nav,reader);body.append(layout);
+   const visible=[...groups.values()].flat();
+   const c=visible.find(item=>item.title===store.get(key+':reading'))||visible[0];
+   function choose(item){store.set(key+':reading',item.title);renderMap();}
+   const mobile=select(visible.map(item=>[item.title,weekOf(item)+' · '+titleOf(item)]),c?.title||'',v=>choose(visible.find(x=>x.title===v)),'읽을 개념');
+   mobile.classList.add('map-jump');if(c)nav.append(mobile);
+   for(const [week,items] of groups){
+     const group=el('section','','map-group');group.append(el('h3',week));
+     for(const item of items){
+       const button=btn(titleOf(item),()=>choose(item),item===c?'active':'');
+       button.setAttribute('aria-current',String(item===c));group.append(button);
+     }
+     nav.append(group);
+   }
+   if(!c){reader.append(el('p','아직 헷갈림이나 잘 모름으로 표시한 개념이 없습니다.'));return;}
+   reader.append(el('small',weekOf(c)),el('h2',titleOf(c)),el('p',clean(c.brief),'map-brief'));
+   for(const line of clean(c.detail).split(/\n+|(?<=[.!?])\s+/).filter(Boolean))reader.append(el('p',line));
+   const sources=el('details','','map-sources');sources.append(el('summary','근거 페이지 ('+c.citations.length+')'),refs([],c.citations));
+   sources.querySelectorAll('.page-link').forEach(a=>a.addEventListener('click',()=>dialog.close()));reader.append(sources);
+   const origin=c.citations.map(r=>(docById(r.document_id)?.title||'PDF')+' '+r.page+'쪽').join(', ');
+   const rating=select(['미표시','이해함','헷갈림','잘 모름'].map(v=>[v,v]),ratings[c.title]||'미표시',v=>{
+     ratings[c.title]=v;store.set(key+':ratings',JSON.stringify(ratings));
+     store.set('room-last-weak',JSON.stringify({owner:doc.id,mode,count:Object.values(ratings).filter(v=>['헷갈림','잘 모름'].includes(v)).length}));
+     renderMap();
+   },'이해도');
+   const attempts=current.state.questions.filter(q=>q.status==='answered'&&q.concept?.includes(c.title)&&q.citations?.some(r=>c.citations.some(k=>r.document_id===k.document_id&&r.page===k.page)));
+   const actions=el('div','','map-actions');
+   actions.append(field('내 이해도 ',rating),btn('쉽게 설명',()=>learn(origin+'의 '+c.title+'을 예로 설명해줘.','chat')),btn('가리고 설명하기',()=>{
+     reader.replaceChildren(el('h2',titleOf(c)));const input=el('textarea');input.placeholder='이 개념을 내 말로 설명해 보세요.';
+     reader.append(input,btn('피드백 받기',()=>{if(input.value.trim())learn(origin+'의 '+c.title+'에 대한 내 설명을 평가해줘: '+input.value,'chat');}),btn('다시 읽기',renderMap));input.focus();
+   }));
+   reader.append(actions);if(attempts.length)reader.append(el('small','최근 풀이 · '+attempts.filter(q=>q.verdict==='correct').length+'/'+attempts.length+' 정답'));
+   const mark=btn(picked.has(c.title)?'✓ 집중 학습에 선택됨':'＋ 집중 학습에 담기',()=>{
+     if(picked.has(c.title))picked.delete(c.title);else picked.add(c.title);
+     store.set(key+':picked',JSON.stringify([...picked]));renderMap();
+   });reader.append(mark);
+   if(picked.size){
+     const tray=el('div','','map-tray');tray.append(el('strong','선택한 개념 '+picked.size+'개'),btn('함께 공부',()=>learn([...picked].join(', ')+'의 관계와 원리를 설명해줘.','chat')),btn('문제지 만들기',()=>learn([...picked].join(', ')+' 개념에서 '+sheetCount+'문제 내줘.','question'),'primary'));body.append(tray);
+   }
+
  }
  renderMap();
 }
 
 async function requireWorkbookServer(){
  const response=await fetch('/api/room/workbook-version',{cache:'no-store'});
- if(!response.ok||(await response.json()).version!==3)throw Error('학습실 실행 창을 닫고 start-study-site.bat로 다시 연 뒤 새 창의 주소로 접속해 주세요.');
+ if(!response.ok||(await response.json()).version!==4)throw Error('학습실 실행 창을 닫고 start-study-site.bat로 다시 연 뒤 새 창의 주소로 접속해 주세요.');
 }
 function appendStudyDashboard(work){
  const panel=el('div','','dashboard-actions'),last=jsonStore('room-last-sheet',null);
@@ -329,4 +379,48 @@ function commandHelp(){
    }));
  }
  body.append(el('small','/문제지 만들기 뒤에 원하는 출제 조건을 적어 보내세요.'));
+}
+
+async function openCourseHandout(id,config){
+ const title=(course()?.title||id)+' · '+config.start_week+'–'+config.end_week+'주차 학습지';
+ const {body,dialog}=studyDialog(title);
+ dialog.classList.add('course-handout');
+ async function load(){
+   const status=el('p','PDF '+config.document_ids.length+'개의 저장된 학습지를 확인하고, 필요한 경우 새로 작성합니다…');
+   status.setAttribute('role','status');
+   body.replaceChildren(status);
+   try{
+     const data=await api('/api/room/courses/'+encodeURIComponent(id)+'/handout',{});
+     if(!dialog.open)return;
+     const print=btn('인쇄 / PDF 저장',()=>window.print());
+     body.replaceChildren(print,el('h3','학습 목표'),el('p',data.goal));
+     const answers=el('details','','handout-key');answers.append(el('summary','정답과 해설 보기'));
+     data.units.forEach((unit,i)=>{
+       const section=el('section','','handout-unit');
+       section.append(el('small',unit.week+' · '+unit.pdf),el('h2',unit.title),el('strong',unit.key_question));
+       for(const paragraph of unit.concepts)section.append(el('p',paragraph));
+       const terms=el('dl');
+       for(const t of unit.terms)terms.append(el('dt',t.term),el('dd',t.meaning));
+       section.append(el('h3','핵심 용어'),terms,el('h3','개념 확인'));
+       answers.append(el('h3',unit.title));
+       unit.checks.forEach((q,j)=>{
+         const number=(i+1)+'-'+(j+1);
+         section.append(el('p',number+'. '+q.prompt,'handout-question'));
+         answers.append(el('p',number+'. '+q.solution));
+       });
+       const links=el('div','','references');
+       for(const ref of unit.citations){
+         const link=el('a',ref.page+'쪽','page-link');
+         link.href=routeUrl({view:'document',course:id,week:unit.week,doc:ref.document_id,source:ref.document_id,page:ref.page,variant:'preferred'});
+         link.target='_blank';link.rel='noopener';links.append(link);
+       }
+       section.append(links);body.append(section);
+     });
+     body.append(answers);
+   }catch(error){
+     status.textContent=error.message==='Not Found'?'학습실 실행 창을 닫고 start-study-site.bat로 다시 실행해 주세요.':error.message;
+     body.append(btn('다시 시도',load));
+   }
+ }
+ await load();
 }
